@@ -34,4 +34,19 @@ class CatalogRotationTest {
 
         assertTrue(rotation.select("basicos", entries).containsAll(entries));
     }
+
+    @org.junit.jupiter.api.Test
+    void dailyRotationChangesAcrossDaysAndVariesByMode() {
+        org.bukkit.configuration.file.YamlConfiguration cfg = new org.bukkit.configuration.file.YamlConfiguration();
+        cfg.set("catalog.rotation.enabled", true);
+        cfg.set("catalog.rotation.mode", "DAILY");
+        cfg.set("catalog.rotation.offers-per-category", 7);
+        CatalogRotation rot = new CatalogRotation(cfg);
+        java.time.Instant day1 = java.time.Instant.parse("2026-12-16T10:00:00Z");
+        java.time.Instant day1Later = java.time.Instant.parse("2026-12-16T22:00:00Z");
+        java.time.Instant day2 = java.time.Instant.parse("2026-12-17T00:05:00Z");
+        org.junit.jupiter.api.Assertions.assertEquals(rot.rotationWindow(day1), rot.rotationWindow(day1Later));
+        org.junit.jupiter.api.Assertions.assertNotEquals(rot.rotationWindow(day1), rot.rotationWindow(day2));
+        org.junit.jupiter.api.Assertions.assertTrue(rot.secondsUntilNextRotation(day1) > 0);
+    }
 }

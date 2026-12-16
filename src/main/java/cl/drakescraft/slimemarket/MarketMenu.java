@@ -110,7 +110,7 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
 
     /** Shows curated material families before showing individual offers. */
     private void openCategories(Player player) {
-        final CategoryInventory holder = new CategoryInventory(color(plugin.getConfig().getString("catalog.category-title", "&0Slimefun Market")));
+        final CategoryInventory holder = new CategoryInventory(color(plugin.getConfig().getString("catalog.category-title", "&0Slimefun Market")), player.getWorld().getName());
         for (MarketCategory category : catalog.categories()) {
             final List<CatalogEntry> entries = catalog.entriesForCategory(category);
             if (category.slot() < 0 || category.slot() >= holder.inventory.getSize() || entries.isEmpty()) {
@@ -138,7 +138,7 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
             .replace("%category%", ChatColor.stripColor(color(category.name())))
             .replace("%page%", Integer.toString(page + 1))
             .replace("%pages%", Integer.toString(pageCount)));
-        final MarketInventory holder = new MarketInventory(title, category, page, pageCount);
+        final MarketInventory holder = new MarketInventory(title, category, page, pageCount, player.getWorld().getName());
         final Inventory inventory = holder.getInventory();
 
         final int from = page * PAGE_SIZE;
@@ -172,6 +172,11 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
             if (!(event.getWhoClicked() instanceof Player player) || event.getRawSlot() < 0) {
                 return;
             }
+            if (!isWorldAllowed(player.getWorld().getName()) || !MarketWorldPolicy.isSameMode(categories.openedWorld, player.getWorld().getName())) {
+                player.closeInventory();
+                fail(player, "Your game mode changed; reopen the market.");
+                return;
+            }
             final MarketCategory category = categories.categories.get(event.getRawSlot());
             if (category != null) {
                 open(player, category, 0);
@@ -183,6 +188,11 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
         }
         event.setCancelled(true);
         if (!(event.getWhoClicked() instanceof Player player) || event.getRawSlot() < 0) {
+            return;
+        }
+        if (!isWorldAllowed(player.getWorld().getName()) || !MarketWorldPolicy.isSameMode(holder.openedWorld, player.getWorld().getName())) {
+            player.closeInventory();
+            fail(player, "Your game mode changed; reopen the market.");
             return;
         }
         if (event.getRawSlot() == PREVIOUS_SLOT && holder.page > 0) {
@@ -207,7 +217,7 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onDrag(InventoryDragEvent event) {
-        if (event.getInventory().getHolder() instanceof MarketInventory) {
+        if (event.getInventory().getHolder() instanceof MarketInventory || event.getInventory().getHolder() instanceof CategoryInventory) {
             event.setCancelled(true);
         }
     }
@@ -235,13 +245,18 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
 
         final double unitPrice = pricing.unitPrice(entry);
         final double total = Math.round(unitPrice * amount * 100.0D) / 100.0D;
-        if (!economy.has(player, total)) {
+        final String worldName = player.getWorld().getName();
+        if (!isWorldAllowed(worldName)) {
+            fail(player, "The Slimefun Market is not available in this world.");
+            return;
+        }
+        if (!economy.has(player, worldName, total)) {
             fail(player, "You need " + economy.format(total) + ".");
             return;
         }
 
         final ItemStack[] before = cloneContents(player.getInventory().getStorageContents());
-        final EconomyResponse withdrawal = economy.withdrawPlayer(player, total);
+        final EconomyResponse withdrawal = economy.withdrawPlayer(player, worldName, total);
         if (!withdrawal.transactionSuccess()) {
             fail(player, "The economy rejected the purchase: " + withdrawal.errorMessage);
             return;
@@ -250,7 +265,7 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
         final Map<Integer, ItemStack> leftovers = player.getInventory().addItem(bought);
         if (!leftovers.isEmpty()) {
             player.getInventory().setStorageContents(before);
-            final EconomyResponse refund = economy.depositPlayer(player, total);
+            final EconomyResponse refund = economy.depositPlayer(player, worldName, total);
             plugin.getLogger().severe("Compra revertida para " + player.getName() + " por sobrantes; reembolso="
                 + refund.transactionSuccess());
             fail(player, "Delivery was not safe and the charge was reverted.");
@@ -334,24 +349,7 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
     }
 
     private boolean isWorldAllowed(String worldName) {
-        if (worldName == null) {
-            return false;
-        }
-        final List<String> allowedWorlds = plugin.getConfig().getStringList("allowed-worlds");
-        final String lower = worldName.toLowerCase(Locale.ROOT);
-        if (allowedWorlds == null || allowedWorlds.isEmpty()) {
-            return lower.startsWith("world") || lower.startsWith("bskyblock") || lower.startsWith("oneblock");
-        }
-        for (String pattern : allowedWorlds) {
-            String pLower = pattern.toLowerCase(Locale.ROOT);
-            if (pLower.endsWith("*")) {
-                pLower = pLower.substring(0, pLower.length() - 1);
-            }
-            if (lower.startsWith(pLower) || lower.equals(pLower)) {
-                return true;
-            }
-        }
-        return false;
+        return MarketWorldPolicy.isWorldAllowed(worldName, plugin.getConfig().getStringList("allowed-worlds"));
     }
 
     private static ItemStack named(Material material, String name, List<String> lore) {
@@ -372,12 +370,14 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
         private final MarketCategory category;
         private final int page;
         private final int pageCount;
+        private final String openedWorld;
         private final Map<Integer, String> offers = new HashMap<>();
 
-        private MarketInventory(String title, MarketCategory category, int page, int pageCount) {
+        private MarketInventory(String title, MarketCategory category, int page, int pageCount, String openedWorld) {
             this.category = category;
             this.page = page;
             this.pageCount = pageCount;
+            this.openedWorld = openedWorld;
             this.inventory = Bukkit.createInventory(this, 54, title);
         }
 
@@ -389,9 +389,11 @@ final class MarketMenu implements CommandExecutor, TabCompleter, Listener {
 
     private static final class CategoryInventory implements InventoryHolder {
         private final Inventory inventory;
+        private final String openedWorld;
         private final Map<Integer, MarketCategory> categories = new HashMap<>();
 
-        private CategoryInventory(String title) {
+        private CategoryInventory(String title, String openedWorld) {
+            this.openedWorld = openedWorld;
             this.inventory = Bukkit.createInventory(this, 54, title);
         }
 
